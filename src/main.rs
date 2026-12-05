@@ -105,6 +105,14 @@ fn load_config() -> Config {
     cfg
 }
 
+/// Installs a freshly loaded config, including the channel exclusion list.
+fn apply_config(cfg: Config) {
+    with_app(|a| {
+        a.wl.set_excluded(&cfg.exclude_channels);
+        a.cfg = cfg;
+    });
+}
+
 fn debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KNOBY_DEBUG").is_some())
@@ -396,16 +404,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     Some(tray::Choice::ToggleAutostart) => tray::set_autostart(!tray::autostart_enabled()),
                     Some(tray::Choice::OpenConfig) => {
                         // Make sure the file exists (first run creates it), then open it.
-                        let cfg = load_config();
-                        with_app(|a| a.cfg = cfg);
+                        apply_config(load_config());
                         if let Some(p) = config::path() {
                             tray::open_in_notepad(&p);
                         }
                     }
-                    Some(tray::Choice::ReloadConfig) => {
-                        let cfg = load_config();
-                        with_app(|a| a.cfg = cfg);
-                    }
+                    Some(tray::Choice::ReloadConfig) => apply_config(load_config()),
                     None => {}
                 }
             }
@@ -451,7 +455,8 @@ fn main() -> windows::core::Result<()> {
         )?;
 
         let notify_hwnd = hwnd.0 as isize;
-        let wl = wavelink::spawn(move || {
+        let cfg = load_config();
+        let wl = wavelink::spawn(&cfg.exclude_channels, move || {
             let _ = PostMessageW(Some(HWND(notify_hwnd as *mut c_void)), WM_WL, WPARAM(0), LPARAM(0));
         });
         let scale = GetDpiForSystem() as f32 / 96.0;
@@ -460,7 +465,7 @@ fn main() -> windows::core::Result<()> {
                 hwnd,
                 wl,
                 overlay: Overlay::new(hwnd, scale),
-                cfg: load_config(),
+                cfg,
                 active: load_active(),
                 selecting: None,
                 click_pending: false,

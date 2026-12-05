@@ -93,6 +93,7 @@ menu: **Open config file** to edit it, **Reload config** to apply changes withou
 | `overlay_margin` | `24` | Distance from the screen edge, in pixels (0-200) |
 | `volume_overlay` | `true` | Show the volume bar when the knob changes the volume or mutes |
 | `volume_overlay_ms` | `1500` | The volume bar closes after this long without input (500-10000) |
+| `exclude_channels` | `[]` | Channels the knob ignores, e.g. `["System", "Voice Chat"]`: they never show in the picker and are never controlled. Names as shown in Wave Link, case-insensitive, no commas in names |
 
 Invalid values are ignored (the default is used) and reported on stderr in debug builds.
 
