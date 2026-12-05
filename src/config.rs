@@ -53,6 +53,8 @@ pub struct Config {
     pub volume_overlay: bool,
     /// The volume bar closes after this long without input.
     pub volume_overlay_ms: u32,
+    /// Names of Wave Link channels the knob ignores (matched case-insensitively).
+    pub exclude_channels: Vec<String>,
 }
 
 impl Default for Config {
@@ -67,6 +69,7 @@ impl Default for Config {
             overlay_margin: 24,
             volume_overlay: true,
             volume_overlay_ms: 1500,
+            exclude_channels: Vec::new(),
         }
     }
 }
@@ -101,6 +104,11 @@ volume_overlay = true
 
 # The volume bar closes after this many milliseconds without input (500-10000).
 volume_overlay_ms = 1500
+
+# Wave Link channels the knob should ignore: they never appear in the picker
+# and are never controlled. Names as shown in Wave Link, case-insensitive,
+# e.g. exclude_channels = [\"System\", \"Voice Chat\"]
+exclude_channels = []
 ";
 
 pub fn path() -> Option<PathBuf> {
@@ -136,7 +144,8 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
             warnings.push(format!("line {}: expected `key = value`", n + 1));
             continue;
         };
-        let (key, value) = (key.trim(), value.trim().trim_matches('"'));
+        let (key, raw) = (key.trim(), value.trim());
+        let value = raw.trim_matches('"');
 
         let int = |min: i64, max: i64| -> Result<i64, String> {
             let v: i64 = value.parse().map_err(|_| format!("`{key}` must be a whole number"))?;
@@ -157,6 +166,9 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
             "overlay_corner" => Corner::parse(value)
                 .map(|c| cfg.overlay_corner = c)
                 .ok_or_else(|| "`overlay_corner` must be top-right, top-left, bottom-right or bottom-left".to_owned()),
+            "exclude_channels" => parse_list(raw)
+                .map(|names| cfg.exclude_channels = names)
+                .ok_or_else(|| "`exclude_channels` must be a list like [\"Music\", \"System\"]".to_owned()),
             _ => Err(format!("unknown setting `{key}`")),
         };
         if let Err(e) = result {
@@ -164,6 +176,19 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
         }
     }
     (cfg, warnings)
+}
+
+/// Parses `["a", "b"]` into its non-empty items. Items cannot contain commas.
+fn parse_list(raw: &str) -> Option<Vec<String>> {
+    let inner = raw.strip_prefix('[')?.strip_suffix(']')?;
+    Some(
+        inner
+            .split(',')
+            .map(|s| s.trim().trim_matches('"').trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -191,6 +216,21 @@ mod tests {
         let (cfg, w) = parse("volume_step = 99\nselect_detents = two\nbogus = 1\nno equals sign\noverlay_corner = middle\n");
         assert_eq!(cfg, Config::default());
         assert_eq!(w.len(), 5, "{w:?}");
+    }
+
+    #[test]
+    fn exclude_channels_list() {
+        let (cfg, w) = parse("exclude_channels = [\"System\", \"Voice Chat\" , ]  # not these\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(cfg.exclude_channels, ["System", "Voice Chat"]);
+
+        let (cfg, w) = parse("exclude_channels = []\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert!(cfg.exclude_channels.is_empty());
+
+        let (cfg, w) = parse("exclude_channels = System\n");
+        assert_eq!(cfg, Config::default());
+        assert_eq!(w.len(), 1, "{w:?}");
     }
 
     #[test]

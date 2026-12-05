@@ -40,11 +40,15 @@ pub struct Channel {
 pub struct Shared {
     pub connected: bool,
     pub channels: Vec<Channel>,
+    /// Lowercased names of channels left out of `channels`.
+    excluded: Vec<String>,
 }
 
 enum Cmd {
     SetLevel(String, f32),
     SetMuted(String, bool),
+    /// Re-request the channel list (the exclusion list changed).
+    Refresh,
 }
 
 pub struct Handle {
@@ -60,12 +64,28 @@ impl Handle {
     pub fn set_muted(&self, id: &str, muted: bool) {
         let _ = self.tx.send(Cmd::SetMuted(id.to_owned(), muted));
     }
+
+    /// Hides channels with these names (case-insensitive) from `shared.channels`.
+    /// When the list changed, the channel list is fetched again.
+    pub fn set_excluded(&self, names: &[String]) {
+        let names = lowercase(names);
+        let mut g = self.shared.lock().unwrap();
+        if g.excluded != names {
+            g.excluded = names;
+            drop(g);
+            let _ = self.tx.send(Cmd::Refresh);
+        }
+    }
+}
+
+fn lowercase(names: &[String]) -> Vec<String> {
+    names.iter().map(|n| n.to_lowercase()).collect()
 }
 
 /// Starts the background connection thread. `notify` is called whenever the
-/// shared state changes.
-pub fn spawn(notify: impl Fn() + Send + 'static) -> Handle {
-    let shared = Arc::new(Mutex::new(Shared::default()));
+/// shared state changes. Channels named in `excluded` are never listed.
+pub fn spawn(excluded: &[String], notify: impl Fn() + Send + 'static) -> Handle {
+    let shared = Arc::new(Mutex::new(Shared { excluded: lowercase(excluded), ..Default::default() }));
     let (tx, rx) = mpsc::channel();
     let s = shared.clone();
     thread::spawn(move || {
@@ -125,6 +145,10 @@ fn session(
             let params = match cmd {
                 Cmd::SetLevel(id, level) => json!({"id": id, "level": level}),
                 Cmd::SetMuted(id, muted) => json!({"id": id, "isMuted": muted}),
+                Cmd::Refresh => {
+                    send(&mut ws, json!({"jsonrpc":"2.0","id":1,"method":"getChannels"}))?;
+                    continue;
+                }
             };
             send(&mut ws, json!({"jsonrpc":"2.0","id":2,"method":"setChannel","params":params}))?;
         }
@@ -146,11 +170,13 @@ fn handle_message(shared: &Mutex<Shared>, text: &str) -> bool {
         let Some(list) = v["result"]["channels"].as_array() else {
             return false;
         };
-        g.channels = list
+        let channels = list
             .iter()
             .filter(|c| c["type"] == "Software")
+            .filter(|c| c["name"].as_str().is_none_or(|n| !g.excluded.contains(&n.to_lowercase())))
             .filter_map(parse_channel)
             .collect();
+        g.channels = channels;
         g.connected = true;
         return true;
     }
@@ -241,6 +267,19 @@ mod tests {
     }
 
     #[test]
+    fn getchannels_skips_excluded_names_case_insensitively() {
+        let shared = Mutex::new(Shared { excluded: lowercase(&["system".to_owned()]), ..Default::default() });
+        let reply = r#"{"id":1,"result":{"channels":[
+            {"id":"A","name":"Music","type":"Software"},
+            {"id":"B","name":"System","type":"Software"},
+            {"id":"C","name":"Mic","type":"Hardware"}]}}"#;
+        assert!(handle_message(&shared, reply));
+        let g = shared.lock().unwrap();
+        let names: Vec<_> = g.channels.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Music"]);
+    }
+
+    #[test]
     fn channelchanged_updates_cache_but_ignores_recent_local_level_echoes() {
         let shared = Mutex::new(Shared {
             connected: true,
@@ -252,6 +291,7 @@ mod tests {
                 icon: None,
                 local_set: None,
             }],
+            ..Default::default()
         });
         let note = |body: &str| format!(r#"{{"method":"channelChanged","params":{{"id":"A",{body}}}}}"#);
 
